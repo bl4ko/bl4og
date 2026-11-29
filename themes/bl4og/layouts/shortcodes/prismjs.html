@@ -7,11 +7,8 @@
       {{- if .Get "lang" }}language-{{ .Get "lang" }}{{ end }}
       {{- if .Get "line-numbers" }} line-numbers{{ end }}
       {{- if .Get "command-line" }} command-line{{ end }}"
-      {{- /* line highlight plugin */ -}}
       {{- if .Get "line" }} data-line="{{ .Get "line" }}"{{ end }}
-      {{- /* line number plugin */ -}}
       {{- if .Get "start" }} data-start="{{ .Get "start" }}"{{ end }}
-      {{- /* command-line plugin */ -}}
       {{- if .Get "user" }} data-user="{{ .Get "user" }}"{{ end }}
       {{- if .Get "host" }} data-host="{{ .Get "host" }}"{{ end }}
       {{- if .Get "prompt" }} data-prompt="{{ .Get "prompt" }}"{{ end }}
