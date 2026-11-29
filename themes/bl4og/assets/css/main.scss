@@ -64,11 +64,6 @@ body {
 
 a {
   color: inherit;
-
-  /* Waiting for a better times... */
-  /* &:has(code) {
-    text-decoration-color: $accent;
-  } */
 }
 
 img {
@@ -117,7 +112,6 @@ figure {
     margin-top: 5px;
     background: $accent;
     color: $background;
-    /* opacity: .8; */
 
     &.left {
       text-align: left;
@@ -306,8 +300,6 @@ mark {
   padding: 40px;
   max-width: 864px;
   min-height: 100vh;
-//   margin-right: auto;
-//   margin-left: auto;
   border-right: 1px solid rgba(255, 255, 255, 0.1);
   border-left: 1px solid rgba(255, 255, 255, 0.1);
 

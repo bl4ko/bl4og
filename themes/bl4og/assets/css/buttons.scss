@@ -29,8 +29,6 @@ a.button {
     background: transparentize($accent, .1);
   }
 
-  /* variants */
-
   &.outline {
     background: transparent;
     box-shadow: none;
@@ -46,8 +44,6 @@ a.button {
     background: none;
     font-size: 1rem;
   }
-
-  /* sizes */
 
   &.small {
     font-size: .8rem;
