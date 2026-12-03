@@ -16,7 +16,7 @@ repos:
       - id: gitleaks
 
   - repo: https://github.com/mxab/pre-commit-trivy.git
-    rev: 0.74.0
+    rev: v0.76.2
     hooks:
       - id: trivyfs-docker
         args:
