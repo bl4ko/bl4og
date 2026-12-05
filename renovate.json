@@ -27,6 +27,9 @@
       "groupName": "github actions",
       "matchManagers": [
         "github-actions"
+      ],
+      "matchPackageNames": [
+        "!bl4ko/shared-actions"
       ]
     },
     {
