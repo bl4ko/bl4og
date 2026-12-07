@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 jobs:
   release:
-    uses: bl4ko/shared-actions/.github/workflows/release.yml@5785208f2181cd7f3521da60a0bfba12512ca9f1 # main
+    uses: bl4ko/shared-actions/.github/workflows/release.yml@8e93d085e5fcd14e52797983bbe3cd33226950e5 # main
     secrets:
       APP_ID: ${{ secrets.APP_ID }}
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
