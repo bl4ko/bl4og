@@ -7,9 +7,13 @@ on:
   schedule:
     - cron: "00 18 * * *"
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linkChecker:
-    uses: bl4ko/shared-actions/.github/workflows/links.yml@075d347e6cd306fbe8b9dc75c40557e9e1a3633d # main
+    uses: bl4ko/shared-actions/.github/workflows/links.yml@a7463cc80483e8fbcf028270613c68147b389744 # main
     secrets:
       APP_ID: ${{ secrets.APP_ID }}
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}

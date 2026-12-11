@@ -7,9 +7,15 @@
     "config:recommended",
     "docker:pinDigests",
     "helpers:pinGitHubActionDigests",
-    ":pinDevDependencies"
+    "github>bl4ko/shared-actions//renovate/clanker-ui"
   ],
   "platformAutomerge": true,
+  "minimumReleaseAge": "3 days",
+  "rebaseWhen": "behind-base-branch",
+  "prConcurrentLimit": 5,
+  "pre-commit": {
+    "enabled": true
+  },
   "packageRules": [
     {
       "matchUpdateTypes": [
@@ -31,28 +37,6 @@
       "matchPackageNames": [
         "!bl4ko/shared-actions"
       ]
-    },
-    {
-      "automerge": true,
-      "automergeStrategy": "squash",
-      "groupName": "dockerfile dependencies",
-      "matchManagers": [
-        "dockerfile"
-      ]
-    },
-    {
-      "automerge": true,
-      "automergeStrategy": "squash",
-      "groupName": "semantic-release",
-      "matchManagers": [
-        "custom.regex"
-      ]
     }
-  ],
-  "pre-commit": {
-    "enabled": true
-  },
-  "minimumReleaseAge": "3 days",
-  "rebaseWhen": "behind-base-branch",
-  "prConcurrentLimit": 5
+  ]
 }

@@ -1,4 +1,5 @@
 exclude_path = [
-  "content/posts/features.md",
-  "content/posts/github-rebase.md",
+  "ui/vendor",
+  "target",
+  "Cargo.lock",
 ]
