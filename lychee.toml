@@ -1,4 +1,1 @@
-exclude_path = [
-  "content/posts/features.md",
-  "content/posts/github-rebase.md",
-]
+root_dir = "static"
