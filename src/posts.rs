@@ -24,10 +24,12 @@ pub struct Post {
     pub description: String,
     pub tags: Vec<String>,
     pub reading_minutes: usize,
+    pub has_code: bool,
     pub toc: Vec<TocEntry>,
     pub body_html: String,
 }
 
+#[derive(Default)]
 struct Frontmatter {
     title: String,
     date: String,
@@ -39,10 +41,6 @@ struct Frontmatter {
 }
 
 pub fn load_posts(posts_dir: &Path) -> io::Result<(Vec<Post>, HashMap<String, Asset>)> {
-    let mut posts = Vec::new();
-    let mut post_assets = HashMap::new();
-    let mut seen_slugs = HashSet::new();
-
     if !posts_dir.exists() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -50,30 +48,26 @@ pub fn load_posts(posts_dir: &Path) -> io::Result<(Vec<Post>, HashMap<String, As
         ));
     }
 
+    let mut posts = Vec::new();
+    let mut post_assets = HashMap::new();
+    let mut seen_slugs = HashSet::new();
+
     for entry in fs::read_dir(posts_dir)? {
         let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            continue;
-        }
+        let ft = entry.file_type()?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if name_str.starts_with('.') {
+        if ft.is_symlink() || name_str.starts_with('.') {
             continue;
         }
 
         let path = entry.path();
-        let (md_path, default_slug, asset_dir) = if file_type.is_dir() {
-            let index = path.join("index.md");
-            if !index.is_file() {
-                continue;
-            }
-            (index, name_str.to_string(), Some(path))
-        } else if file_type.is_file() && name_str.ends_with(".md") {
-            let stem = name_str.trim_end_matches(".md").to_string();
-            (path, stem, None)
+        let (md_path, default_slug, asset_dir) = if ft.is_dir() && path.join("index.md").is_file() {
+            (path.join("index.md"), name_str.to_string(), Some(path))
+        } else if ft.is_file() && name_str.ends_with(".md") {
+            (path, name_str.trim_end_matches(".md").to_string(), None)
         } else {
             continue;
         };
@@ -95,11 +89,9 @@ pub fn load_posts(posts_dir: &Path) -> io::Result<(Vec<Post>, HashMap<String, As
                 format!("duplicate post slug: {}", post.slug),
             ));
         }
-
         if let Some(dir) = asset_dir {
             post_assets.extend(load_post_assets(&dir, &post.slug)?);
         }
-
         posts.push(post);
     }
 
@@ -118,7 +110,7 @@ pub fn parse_post(raw: &str, default_slug: &str) -> Result<Option<Post>, String>
     if !is_valid_slug(&slug) {
         return Err(format!("invalid slug: {slug}"));
     }
-    if !is_valid_date(&fm.date) {
+    if parse_ymd(&fm.date).is_none() {
         return Err(format!("invalid date (expected YYYY-MM-DD): {}", fm.date));
     }
     if fm.title.is_empty() {
@@ -126,8 +118,6 @@ pub fn parse_post(raw: &str, default_slug: &str) -> Result<Option<Post>, String>
     }
 
     let rendered = render_markdown(body_md, &slug);
-    let reading_minutes = rendered.word_count.div_ceil(220).max(1);
-
     Ok(Some(Post {
         slug,
         title: fm.title,
@@ -139,7 +129,8 @@ pub fn parse_post(raw: &str, default_slug: &str) -> Result<Option<Post>, String>
         },
         description: fm.description,
         tags: fm.tags,
-        reading_minutes,
+        reading_minutes: rendered.word_count.div_ceil(220).max(1),
+        has_code: rendered.has_code,
         toc: rendered.toc,
         body_html: rendered.html,
     }))
@@ -154,11 +145,8 @@ fn split_frontmatter(raw: &str) -> Result<(&str, &str), String> {
 
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == "---" {
-            let fm = &rest[..offset];
-            let body = &rest[offset + line.len()..];
-            return Ok((fm, body));
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return Ok((&rest[..offset], &rest[offset + line.len()..]));
         }
         offset += line.len();
     }
@@ -168,88 +156,66 @@ fn split_frontmatter(raw: &str) -> Result<(&str, &str), String> {
     Err("unterminated YAML frontmatter".to_string())
 }
 
-fn parse_frontmatter(fm: &str) -> Result<Frontmatter, String> {
-    let mut title = String::new();
-    let mut date = String::new();
-    let mut author = String::new();
-    let mut description = String::new();
-    let mut slug = None;
-    let mut tags = Vec::new();
-    let mut draft = false;
-    let mut current_list: Option<&str> = None;
+fn parse_frontmatter(fm_text: &str) -> Result<Frontmatter, String> {
+    let mut fm = Frontmatter::default();
+    let mut in_tags = false;
 
-    for raw_line in fm.lines() {
-        let line = raw_line.trim_end();
-        let trimmed = line.trim();
+    for raw_line in fm_text.lines() {
+        let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         if let Some(item) = trimmed.strip_prefix("- ") {
-            if current_list == Some("tags") {
-                let tag = unquote(item.trim()).to_ascii_lowercase();
-                if !tag.is_empty() && !tags.contains(&tag) {
-                    tags.push(tag);
-                }
+            if in_tags {
+                push_tag(&mut fm.tags, item);
             }
             continue;
         }
         let Some((key, val)) = trimmed.split_once(':') else {
             return Err(format!("malformed frontmatter line: {trimmed}"));
         };
-        let key = key.trim();
-        let val = val.trim();
-        current_list = None;
+        let (key, val) = (key.trim(), val.trim());
+        in_tags = false;
 
         match key {
-            "title" => title = unquote(val),
-            "date" => date = unquote(val),
-            "author" => author = unquote(val),
-            "description" => description = unquote(val),
+            "title" => fm.title = unquote(val),
+            "date" => fm.date = unquote(val),
+            "author" => fm.author = unquote(val),
+            "description" | "summary" => fm.description = unquote(val),
             "slug" => {
                 let s = unquote(val);
                 if !s.is_empty() {
-                    slug = Some(s);
+                    fm.slug = Some(s);
                 }
             }
             "draft" => {
-                draft = match val {
+                fm.draft = match val {
                     "true" => true,
                     "false" => false,
                     _ => return Err(format!("invalid boolean for draft: {val}")),
                 };
             }
+            "tags" if val.is_empty() => in_tags = true,
             "tags" => {
-                if val.is_empty() {
-                    current_list = Some("tags");
-                } else if let Some(inner) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-                {
-                    for part in inner.split(',') {
-                        let tag = unquote(part.trim()).to_ascii_lowercase();
-                        if !tag.is_empty() && !tags.contains(&tag) {
-                            tags.push(tag);
-                        }
-                    }
-                } else {
-                    return Err(format!("invalid tags value: {val}"));
+                let inner = val
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .ok_or_else(|| format!("invalid tags value: {val}"))?;
+                for part in inner.split(',') {
+                    push_tag(&mut fm.tags, part);
                 }
             }
-            _ => {
-                if val.is_empty() {
-                    current_list = Some("_ignored");
-                }
-            }
+            _ => {}
         }
     }
+    Ok(fm)
+}
 
-    Ok(Frontmatter {
-        title,
-        date,
-        author,
-        description,
-        slug,
-        tags,
-        draft,
-    })
+fn push_tag(tags: &mut Vec<String>, raw: &str) {
+    let tag = unquote(raw.trim()).to_ascii_lowercase();
+    if !tag.is_empty() && !tags.contains(&tag) {
+        tags.push(tag);
+    }
 }
 
 fn unquote(val: &str) -> String {
@@ -271,27 +237,23 @@ pub fn is_valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-pub fn is_valid_date(date: &str) -> bool {
-    let bytes = date.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
+pub fn parse_ymd(iso: &str) -> Option<(u32, u32, u32)> {
+    let b = iso.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
     }
-    let Ok(year) = date[0..4].parse::<u32>() else {
-        return false;
-    };
-    let Ok(month) = date[5..7].parse::<u32>() else {
-        return false;
-    };
-    let Ok(day) = date[8..10].parse::<u32>() else {
-        return false;
-    };
-    (1970..=2100).contains(&year) && (1..=12).contains(&month) && (1..=31).contains(&day)
+    let y = iso[0..4].parse::<u32>().ok()?;
+    let m = iso[5..7].parse::<u32>().ok()?;
+    let d = iso[8..10].parse::<u32>().ok()?;
+    ((1970..=2100).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d))
+        .then_some((y, m, d))
 }
 
 pub struct RenderedMarkdown {
     pub html: String,
     pub toc: Vec<TocEntry>,
     pub word_count: usize,
+    pub has_code: bool,
 }
 
 pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
@@ -302,56 +264,33 @@ pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
         | Options::ENABLE_SMART_PUNCTUATION;
     let events: Vec<Event<'_>> = Parser::new_ext(md, options).collect();
 
-    let mut html = String::with_capacity(md.len() * 2);
+    let mut out = String::with_capacity(md.len() * 2);
     let mut toc = Vec::new();
     let mut used_ids: HashMap<String, usize> = HashMap::new();
     let mut word_count = 0usize;
+    let mut has_code = false;
+
+    let mut heading: Option<(u8, String, String)> = None;
+    let mut code: Option<(String, String)> = None;
+    let mut table_aligns: Vec<Alignment> = Vec::new();
+    let mut table_col = 0usize;
+    let mut in_thead = false;
 
     let mut i = 0;
-    let mut heading_level: Option<u8> = None;
-    let mut heading_html = String::new();
-    let mut heading_text = String::new();
-
-    let mut in_code_block = false;
-    let mut code_lang = String::new();
-    let mut code_buf = String::new();
-
-    let mut table_alignments: Vec<Alignment> = Vec::new();
-    let mut table_col = 0usize;
-    let mut in_table_head = false;
-
     while i < events.len() {
-        if !in_code_block
-            && heading_level.is_none()
+        if code.is_none()
+            && heading.is_none()
             && matches!(events[i], Event::Start(Tag::Paragraph))
-            && let Some((end_idx, dest_url, title, alt)) = standalone_image_paragraph(&events, i)
+            && let Some((end_idx, url, title, alt)) = standalone_image(&events, i)
         {
-            let resolved = resolve_asset_url(&dest_url, slug);
-            html.push_str("<figure><img src=\"");
-            html.push_str(&escape_attr(&resolved));
-            html.push_str("\" alt=\"");
-            html.push_str(&escape_attr(&alt));
-            html.push_str("\" loading=\"lazy\"");
-            if !title.is_empty() {
-                html.push_str(" title=\"");
-                html.push_str(&escape_attr(&title));
-                html.push('"');
-            }
-            html.push('>');
-            if !title.is_empty() {
-                html.push_str("<figcaption>");
-                html.push_str(&escape_html(&title));
-                html.push_str("</figcaption>");
-            }
-            html.push_str("</figure>\n");
+            emit_figure(&mut out, &url, &title, &alt, slug);
             i = end_idx + 1;
             continue;
         }
 
-        let target = if heading_level.is_some() {
-            &mut heading_html
-        } else {
-            &mut html
+        let target = match &mut heading {
+            Some((_, h_html, _)) => h_html,
+            None => &mut out,
         };
 
         match &events[i] {
@@ -363,38 +302,16 @@ pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
                     HeadingLevel::H5 => 5,
                     HeadingLevel::H6 => 6,
                 };
-                heading_level = Some(n);
-                heading_html.clear();
-                heading_text.clear();
+                heading = Some((n, String::new(), String::new()));
             }
             Event::End(TagEnd::Heading(_)) => {
-                if let Some(level) = heading_level.take() {
-                    let base = slugify(&heading_text);
-                    let count = used_ids.entry(base.clone()).or_insert(0);
-                    *count += 1;
-                    let id = if *count == 1 {
-                        base
-                    } else {
-                        format!("{base}-{count}")
-                    };
-                    if level == 2 || level == 3 {
-                        toc.push(TocEntry {
-                            level,
-                            id: id.clone(),
-                            text: heading_text.trim().to_string(),
-                        });
-                    }
-                    html.push_str(&format!(
-                        "<h{level} id=\"{id}\"><a class=\"heading-link\" href=\"#{id}\">{heading_html}</a></h{level}>\n"
-                    ));
-                    heading_html.clear();
-                    heading_text.clear();
+                if let Some((level, h_html, h_text)) = heading.take() {
+                    emit_heading(&mut out, &mut toc, &mut used_ids, level, &h_html, &h_text);
                 }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
-                in_code_block = true;
-                code_buf.clear();
-                code_lang = match kind {
+                has_code = true;
+                let lang = match kind {
                     CodeBlockKind::Fenced(info) => info
                         .split_whitespace()
                         .next()
@@ -402,33 +319,12 @@ pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
                         .to_ascii_lowercase(),
                     CodeBlockKind::Indented => String::new(),
                 };
+                code = Some((lang, String::new()));
             }
             Event::End(TagEnd::CodeBlock) => {
-                in_code_block = false;
-                let trimmed = code_buf.strip_suffix('\n').unwrap_or(&code_buf);
-                word_count += trimmed.split_whitespace().count();
-                let label = if code_lang.is_empty() {
-                    "text"
-                } else {
-                    code_lang.as_str()
-                };
-                let highlight_lang = match code_lang.as_str() {
-                    "" | "txt" | "text" | "plain" => None,
-                    other => Some(other),
-                };
-                html.push_str("<div data-slot=\"code-block\"><div data-slot=\"code-block-header\"><div data-slot=\"code-block-title\"><svg data-lucide=\"file-code\"></svg>");
-                html.push_str(&escape_html(label));
-                html.push_str("</div><div data-slot=\"code-block-actions\"><button type=\"button\" data-slot=\"code-block-copy-button\" aria-label=\"Copy code\"></button></div></div><pre data-slot=\"code-block-content\"");
-                if let Some(lang) = highlight_lang {
-                    html.push_str(" data-language=\"");
-                    html.push_str(&escape_attr(lang));
-                    html.push('"');
+                if let Some((lang, buf)) = code.take() {
+                    word_count += emit_code_block(&mut out, &lang, &buf);
                 }
-                html.push_str("><code data-slot=\"code-block-code\">");
-                html.push_str(&escape_html(trimmed));
-                html.push_str("</code></pre></div>\n");
-                code_buf.clear();
-                code_lang.clear();
             }
             Event::Start(Tag::Paragraph) => target.push_str("<p>"),
             Event::End(TagEnd::Paragraph) => target.push_str("</p>\n"),
@@ -436,11 +332,9 @@ pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
             Event::End(TagEnd::BlockQuote(_)) => target.push_str("</blockquote>\n"),
             Event::Start(Tag::List(None)) => target.push_str("<ul>\n"),
             Event::Start(Tag::List(Some(1))) => target.push_str("<ol>\n"),
-            Event::Start(Tag::List(Some(start))) => {
-                target.push_str(&format!("<ol start=\"{start}\">\n"));
-            }
-            Event::End(TagEnd::List(ordered)) => {
-                target.push_str(if *ordered { "</ol>\n" } else { "</ul>\n" });
+            Event::Start(Tag::List(Some(s))) => target.push_str(&format!("<ol start=\"{s}\">\n")),
+            Event::End(TagEnd::List(ord)) => {
+                target.push_str(if *ord { "</ol>\n" } else { "</ul>\n" })
             }
             Event::Start(Tag::Item) => target.push_str("<li>"),
             Event::End(TagEnd::Item) => target.push_str("</li>\n"),
@@ -452,58 +346,33 @@ pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
             Event::End(TagEnd::Strikethrough) => target.push_str("</del>"),
             Event::Start(Tag::Link {
                 dest_url, title, ..
-            }) => {
-                let safe_url = sanitize_link_url(dest_url);
-                target.push_str("<a href=\"");
-                target.push_str(&escape_attr(&safe_url));
-                target.push('"');
-                if !title.is_empty() {
-                    target.push_str(" title=\"");
-                    target.push_str(&escape_attr(title));
-                    target.push('"');
-                }
-                if safe_url.starts_with("http://") || safe_url.starts_with("https://") {
-                    target.push_str(" rel=\"noopener noreferrer\"");
-                }
-                target.push('>');
-            }
+            }) => emit_link(target, dest_url, title),
             Event::End(TagEnd::Link) => target.push_str("</a>"),
             Event::Start(Tag::Image {
                 dest_url, title, ..
             }) => {
                 let (end_idx, alt) = collect_image_alt(&events, i);
-                let resolved = resolve_asset_url(dest_url, slug);
-                target.push_str("<img src=\"");
-                target.push_str(&escape_attr(&resolved));
-                target.push_str("\" alt=\"");
-                target.push_str(&escape_attr(&alt));
-                target.push_str("\" loading=\"lazy\"");
-                if !title.is_empty() {
-                    target.push_str(" title=\"");
-                    target.push_str(&escape_attr(title));
-                    target.push('"');
-                }
-                target.push('>');
+                emit_img(target, dest_url, title, &alt, slug);
                 i = end_idx + 1;
                 continue;
             }
-            Event::Start(Tag::Table(alignments)) => {
-                table_alignments = alignments.clone();
+            Event::Start(Tag::Table(aligns)) => {
+                table_aligns = aligns.clone();
                 target.push_str(
                     "<div data-slot=\"table-container\" class=\"scroll-fade-x\"><table data-slot=\"table\">\n",
                 );
             }
             Event::End(TagEnd::Table) => {
-                table_alignments.clear();
+                table_aligns.clear();
                 target.push_str("</tbody></table></div>\n");
             }
             Event::Start(Tag::TableHead) => {
-                in_table_head = true;
+                in_thead = true;
                 table_col = 0;
                 target.push_str("<thead data-slot=\"table-header\"><tr data-slot=\"table-row\">");
             }
             Event::End(TagEnd::TableHead) => {
-                in_table_head = false;
+                in_thead = false;
                 target.push_str("</tr></thead>\n<tbody data-slot=\"table-body\">\n");
             }
             Event::Start(Tag::TableRow) => {
@@ -512,73 +381,62 @@ pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
             }
             Event::End(TagEnd::TableRow) => target.push_str("</tr>\n"),
             Event::Start(Tag::TableCell) => {
-                let align_attr = match table_alignments.get(table_col) {
-                    Some(Alignment::Center) => " data-align=\"center\"",
-                    Some(Alignment::Right) => " data-align=\"end\"",
-                    _ => "",
-                };
-                if in_table_head {
-                    target.push_str(&format!(
-                        "<th data-slot=\"table-head\" scope=\"col\"{align_attr}>"
-                    ));
-                } else {
-                    target.push_str(&format!("<td data-slot=\"table-cell\"{align_attr}>"));
-                }
+                emit_table_cell(target, in_thead, table_aligns.get(table_col));
             }
             Event::End(TagEnd::TableCell) => {
-                target.push_str(if in_table_head { "</th>" } else { "</td>" });
+                target.push_str(if in_thead { "</th>" } else { "</td>" });
                 table_col += 1;
             }
             Event::Text(text) => {
-                if in_code_block {
-                    code_buf.push_str(text);
+                if let Some((_, buf)) = &mut code {
+                    buf.push_str(text);
                 } else {
                     word_count += text.split_whitespace().count();
-                    if heading_level.is_some() {
-                        heading_text.push_str(text);
+                    if let Some((_, _, h_text)) = &mut heading {
+                        h_text.push_str(text);
                     }
+                    let target = match &mut heading {
+                        Some((_, h_html, _)) => h_html,
+                        None => &mut out,
+                    };
                     target.push_str(&escape_html(text));
                 }
             }
-            Event::Code(code) => {
-                word_count += code.split_whitespace().count().max(1);
-                if heading_level.is_some() {
-                    heading_text.push_str(code);
+            Event::Code(inline) => {
+                word_count += inline.split_whitespace().count().max(1);
+                if let Some((_, _, h_text)) = &mut heading {
+                    h_text.push_str(inline);
                 }
-                target.push_str("<code>");
-                target.push_str(&escape_html(code));
-                target.push_str("</code>");
+                let target = match &mut heading {
+                    Some((_, h_html, _)) => h_html,
+                    None => &mut out,
+                };
+                target.push_str(&format!("<code>{}</code>", escape_html(inline)));
             }
             Event::SoftBreak => {
-                if in_code_block {
-                    code_buf.push('\n');
+                if let Some((_, buf)) = &mut code {
+                    buf.push('\n');
                 } else {
-                    if heading_level.is_some() {
-                        heading_text.push(' ');
+                    if let Some((_, _, h_text)) = &mut heading {
+                        h_text.push(' ');
                     }
+                    let target = match &mut heading {
+                        Some((_, h_html, _)) => h_html,
+                        None => &mut out,
+                    };
                     target.push('\n');
                 }
             }
             Event::HardBreak => target.push_str("<br>\n"),
             Event::Rule => target.push_str("<hr>\n"),
-            Event::TaskListMarker(checked) => {
-                if *checked {
-                    target.push_str(
-                        "<input type=\"checkbox\" checked disabled aria-label=\"Completed task\"> ",
-                    );
-                } else {
-                    target.push_str(
-                        "<input type=\"checkbox\" disabled aria-label=\"Incomplete task\"> ",
-                    );
-                }
-            }
-            Event::Html(raw) | Event::InlineHtml(raw) => {
-                sanitize_raw_html(raw, target);
-            }
+            Event::TaskListMarker(checked) => target.push_str(if *checked {
+                "<input type=\"checkbox\" checked disabled aria-label=\"Completed task\"> "
+            } else {
+                "<input type=\"checkbox\" disabled aria-label=\"Incomplete task\"> "
+            }),
+            Event::Html(raw) | Event::InlineHtml(raw) => sanitize_raw_html(raw, target),
             Event::FootnoteReference(name) => {
-                target.push_str("<sup>[");
-                target.push_str(&escape_html(name));
-                target.push_str("]</sup>");
+                target.push_str(&format!("<sup>[{}]</sup>", escape_html(name)));
             }
             _ => {}
         }
@@ -586,16 +444,106 @@ pub fn render_markdown(md: &str, slug: &str) -> RenderedMarkdown {
     }
 
     RenderedMarkdown {
-        html,
+        html: out,
         toc,
         word_count,
+        has_code,
     }
 }
 
-fn standalone_image_paragraph(
-    events: &[Event<'_>],
-    start: usize,
-) -> Option<(usize, String, String, String)> {
+fn emit_heading(
+    out: &mut String,
+    toc: &mut Vec<TocEntry>,
+    used_ids: &mut HashMap<String, usize>,
+    level: u8,
+    h_html: &str,
+    h_text: &str,
+) {
+    let base = slugify(h_text);
+    let count = used_ids.entry(base.clone()).or_insert(0);
+    *count += 1;
+    let id = if *count == 1 {
+        base
+    } else {
+        format!("{base}-{count}")
+    };
+    if level == 2 || level == 3 {
+        toc.push(TocEntry {
+            level,
+            id: id.clone(),
+            text: h_text.trim().to_string(),
+        });
+    }
+    out.push_str(&format!(
+        "<h{level} id=\"{id}\"><a class=\"heading-link\" href=\"#{id}\">{h_html}</a></h{level}>\n"
+    ));
+}
+
+fn emit_code_block(out: &mut String, lang: &str, buf: &str) -> usize {
+    let trimmed = buf.strip_suffix('\n').unwrap_or(buf);
+    let label = if lang.is_empty() { "text" } else { lang };
+    let lang_attr = match lang {
+        "" | "txt" | "text" | "plain" => String::new(),
+        other => format!(" data-language=\"{}\"", escape_attr(other)),
+    };
+    out.push_str(&format!(
+        "<div data-slot=\"code-block\"><div data-slot=\"code-block-header\"><div data-slot=\"code-block-title\"><svg data-lucide=\"file-code\"></svg>{}</div><div data-slot=\"code-block-actions\"><button type=\"button\" data-slot=\"code-block-copy-button\" aria-label=\"Copy code\"></button></div></div><pre data-slot=\"code-block-content\"{lang_attr}><code data-slot=\"code-block-code\">{}</code></pre></div>\n",
+        escape_html(label),
+        escape_html(trimmed)
+    ));
+    trimmed.split_whitespace().count()
+}
+
+fn emit_link(out: &mut String, dest_url: &str, title: &str) {
+    let safe = sanitize_link_url(dest_url);
+    out.push_str(&format!("<a href=\"{}\"", escape_attr(&safe)));
+    if !title.is_empty() {
+        out.push_str(&format!(" title=\"{}\"", escape_attr(title)));
+    }
+    if safe.starts_with("http://") || safe.starts_with("https://") {
+        out.push_str(" rel=\"noopener noreferrer\"");
+    }
+    out.push('>');
+}
+
+fn emit_img(out: &mut String, dest_url: &str, title: &str, alt: &str, slug: &str) {
+    let resolved = resolve_asset_url(dest_url, slug);
+    out.push_str(&format!(
+        "<img src=\"{}\" alt=\"{}\" loading=\"lazy\"",
+        escape_attr(&resolved),
+        escape_attr(alt)
+    ));
+    if !title.is_empty() {
+        out.push_str(&format!(" title=\"{}\"", escape_attr(title)));
+    }
+    out.push('>');
+}
+
+fn emit_figure(out: &mut String, dest_url: &str, title: &str, alt: &str, slug: &str) {
+    out.push_str("<figure>");
+    emit_img(out, dest_url, title, alt, slug);
+    if !title.is_empty() {
+        out.push_str(&format!("<figcaption>{}</figcaption>", escape_html(title)));
+    }
+    out.push_str("</figure>\n");
+}
+
+fn emit_table_cell(out: &mut String, in_thead: bool, align: Option<&Alignment>) {
+    let attr = match align {
+        Some(Alignment::Center) => " data-align=\"center\"",
+        Some(Alignment::Right) => " data-align=\"end\"",
+        _ => "",
+    };
+    if in_thead {
+        out.push_str(&format!(
+            "<th data-slot=\"table-head\" scope=\"col\"{attr}>"
+        ));
+    } else {
+        out.push_str(&format!("<td data-slot=\"table-cell\"{attr}>"));
+    }
+}
+
+fn standalone_image(events: &[Event<'_>], start: usize) -> Option<(usize, String, String, String)> {
     let Event::Start(Tag::Image {
         dest_url, title, ..
     }) = events.get(start + 1)?
@@ -603,23 +551,19 @@ fn standalone_image_paragraph(
         return None;
     };
     let (img_end, alt) = collect_image_alt(events, start + 1);
-    if matches!(events.get(img_end + 1), Some(Event::End(TagEnd::Paragraph))) {
-        return Some((img_end + 1, dest_url.to_string(), title.to_string(), alt));
-    }
-    None
+    matches!(events.get(img_end + 1), Some(Event::End(TagEnd::Paragraph)))
+        .then(|| (img_end + 1, dest_url.to_string(), title.to_string(), alt))
 }
 
 fn collect_image_alt(events: &[Event<'_>], img_start: usize) -> (usize, String) {
     let mut alt = String::new();
-    let mut j = img_start + 1;
-    while j < events.len() {
-        match &events[j] {
+    for (j, ev) in events.iter().enumerate().skip(img_start + 1) {
+        match ev {
             Event::End(TagEnd::Image) => return (j, alt),
             Event::Text(t) | Event::Code(t) => alt.push_str(t),
             Event::SoftBreak | Event::HardBreak => alt.push(' '),
             _ => {}
         }
-        j += 1;
     }
     (events.len().saturating_sub(1), alt)
 }
@@ -643,8 +587,7 @@ fn sanitize_link_url(url: &str) -> String {
     if lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("mailto:")
-        || trimmed.starts_with('/')
-        || trimmed.starts_with('#')
+        || trimmed.starts_with(['/', '#'])
         || trimmed.starts_with("./")
         || trimmed.starts_with("../")
         || !trimmed.contains(':')
@@ -679,6 +622,7 @@ fn is_allowed_raw_html(tag: &str) -> bool {
     matches!(
         tag,
         "<details>"
+            | "<details open>"
             | "</details>"
             | "<summary>"
             | "</summary>"
@@ -722,33 +666,12 @@ mod tests {
 
     #[test]
     fn parses_frontmatter_and_extracts_toc() {
-        let md = r#"---
-title: "Sample Post"
-date: "2026-11-10"
-description: "Testing markdown rendering."
-slug: "sample-post"
-tags:
-  - rust
-  - linux
----
-
-## First Section
-
-Hello [world](https://example.com) and `inline`.
-
-### Nested Detail
-
-```rust
-fn main() {
-    println!("hi");
-}
-```
-
-![Diagram](./diagram.png)
-"#;
+        let md = "---\ntitle: \"Sample Post\"\ndate: \"2026-11-10\"\nsummary: \"Testing.\"\nslug: \"sample-post\"\ntags:\n  - rust\n  - linux\n---\n\n## First Section\n\nHello [world](https://example.com) and `inline`.\n\n### Nested Detail\n\n```rust\nfn main() {}\n```\n\n![Diagram](./diagram.png)\n";
         let post = parse_post(md, "fallback").unwrap().unwrap();
         assert_eq!(post.slug, "sample-post");
+        assert_eq!(post.description, "Testing.");
         assert_eq!(post.tags, vec!["rust", "linux"]);
+        assert!(post.has_code);
         assert_eq!(
             post.toc,
             vec![
@@ -773,21 +696,25 @@ fn main() {
     }
 
     #[test]
-    fn skips_draft_posts() {
-        let md = "---\ntitle: \"WIP\"\ndate: \"2026-11-10\"\ndraft: true\n---\n\nBody\n";
-        assert!(parse_post(md, "wip").unwrap().is_none());
+    fn skips_draft_posts_and_tracks_has_code() {
+        let draft = "---\ntitle: \"WIP\"\ndate: \"2026-11-10\"\ndraft: true\n---\n\nBody\n";
+        assert!(parse_post(draft, "wip").unwrap().is_none());
+
+        let plain = "---\ntitle: \"Plain\"\ndate: \"2026-11-10\"\n---\n\nJust text.\n";
+        let post = parse_post(plain, "plain").unwrap().unwrap();
+        assert!(!post.has_code);
     }
 
     #[test]
     fn escapes_unsafe_html_and_javascript_links() {
         let rendered = render_markdown(
-            "<script>alert(1)</script>\n\n[click](javascript:alert(1))\n\n<details><summary>More</summary>Text</details>",
+            "<script>alert(1)</script>\n\n[click](javascript:alert(1))\n\n<details open><summary>More</summary>Text</details>",
             "test",
         );
         assert!(!rendered.html.contains("<script>"));
         assert!(rendered.html.contains("&lt;script&gt;"));
         assert!(!rendered.html.contains("javascript:"));
-        assert!(rendered.html.contains("<details>"));
+        assert!(rendered.html.contains("<details open>"));
         assert!(rendered.html.contains("<summary>"));
     }
 

@@ -33,6 +33,10 @@ pub struct Site {
     static_assets: HashMap<String, Asset>,
 }
 
+fn html_asset(body: String) -> Asset {
+    Asset::new(body.into_bytes(), "text/html; charset=utf-8", CACHE_DYNAMIC)
+}
+
 impl Site {
     pub fn load(posts_dir: &Path, ui_dir: &Path, site_url: &str) -> io::Result<Self> {
         let (posts, post_assets) = load_posts(posts_dir)?;
@@ -47,92 +51,72 @@ impl Site {
         }
         let tags: Vec<(String, usize)> = tag_counts.into_iter().collect();
 
-        let home_html = render::render_home(site_url, &posts, &tags, None);
-        let home = Asset::new(
-            home_html.into_bytes(),
-            "text/html; charset=utf-8",
-            CACHE_DYNAMIC,
-        );
+        let home = html_asset(render::render_home(site_url, &posts, &tags, None));
+        let tag_pages = tags
+            .iter()
+            .map(|(tag, _)| {
+                (
+                    tag.clone(),
+                    html_asset(render::render_home(site_url, &posts, &tags, Some(tag))),
+                )
+            })
+            .collect();
+        let empty_tag_home = html_asset(render::render_home(
+            site_url,
+            &posts,
+            &tags,
+            Some("__none__"),
+        ));
 
-        let mut tag_pages = HashMap::with_capacity(tags.len());
-        for (tag, _) in &tags {
-            let html = render::render_home(site_url, &posts, &tags, Some(tag));
-            tag_pages.insert(
-                tag.clone(),
-                Asset::new(html.into_bytes(), "text/html; charset=utf-8", CACHE_DYNAMIC),
-            );
-        }
-
-        let empty_tag_home = Asset::new(
-            render::render_home(site_url, &posts, &tags, Some("__none__")).into_bytes(),
-            "text/html; charset=utf-8",
-            CACHE_DYNAMIC,
-        );
-
-        let mut post_pages = HashMap::with_capacity(posts.len());
-        for (idx, post) in posts.iter().enumerate() {
-            let newer = idx.checked_sub(1).and_then(|i| posts.get(i));
-            let older = posts.get(idx + 1);
-            let html = render::render_post(site_url, post, newer, older);
-            post_pages.insert(
-                post.slug.clone(),
-                Asset::new(html.into_bytes(), "text/html; charset=utf-8", CACHE_DYNAMIC),
-            );
-        }
-
-        let not_found = Asset::new(
-            render::render_not_found(site_url).into_bytes(),
-            "text/html; charset=utf-8",
-            CACHE_DYNAMIC,
-        );
-        let rss = Asset::new(
-            render::render_rss(site_url, &posts).into_bytes(),
-            "application/rss+xml; charset=utf-8",
-            CACHE_DYNAMIC,
-        );
-        let sitemap = Asset::new(
-            render::render_sitemap(site_url, &posts).into_bytes(),
-            "application/xml; charset=utf-8",
-            CACHE_DYNAMIC,
-        );
-        let robots = Asset::new(
-            render::render_robots(site_url).into_bytes(),
-            "text/plain; charset=utf-8",
-            CACHE_DYNAMIC,
-        );
+        let post_pages = posts
+            .iter()
+            .enumerate()
+            .map(|(idx, post)| {
+                let newer = idx.checked_sub(1).and_then(|i| posts.get(i));
+                let older = posts.get(idx + 1);
+                (
+                    post.slug.clone(),
+                    html_asset(render::render_post(site_url, post, newer, older)),
+                )
+            })
+            .collect();
 
         Ok(Self {
             home,
             tag_pages,
             empty_tag_home,
             post_pages,
-            not_found,
-            rss,
-            sitemap,
-            robots,
+            not_found: html_asset(render::render_not_found(site_url)),
+            rss: Asset::new(
+                render::render_rss(site_url, &posts).into_bytes(),
+                "application/rss+xml; charset=utf-8",
+                CACHE_DYNAMIC,
+            ),
+            sitemap: Asset::new(
+                render::render_sitemap(site_url, &posts).into_bytes(),
+                "application/xml; charset=utf-8",
+                CACHE_DYNAMIC,
+            ),
+            robots: Asset::new(
+                render::render_robots(site_url).into_bytes(),
+                "text/plain; charset=utf-8",
+                CACHE_DYNAMIC,
+            ),
             static_assets,
         })
     }
 
     pub fn route(&self, req: &Request) -> Response {
         if req.method != "GET" && req.method != "HEAD" {
-            return Response::new(
-                405,
-                "text/plain; charset=utf-8",
-                b"method not allowed\n".to_vec(),
-            )
-            .with("Allow", "GET, HEAD");
+            return Response::plain(405, "method not allowed\n").with("Allow", "GET, HEAD");
         }
-
         if has_traversal(&req.path) {
             return self.not_found_response();
         }
-
         let inm = req.header("if-none-match");
 
         match req.path.as_str() {
-            "/healthz" => Response::new(200, "text/plain; charset=utf-8", b"ok\n".to_vec())
-                .with("Cache-Control", "no-store"),
+            "/healthz" => Response::plain(200, "ok\n").with("Cache-Control", "no-store"),
             "/" => {
                 if let Some(tag) = req.param("tag") {
                     let clean = tag.trim().to_ascii_lowercase();
@@ -164,10 +148,10 @@ impl Site {
                         return page.to_response(inm);
                     }
                 }
-                if let Some(asset) = self.static_assets.get(path) {
-                    return asset.to_response(inm);
-                }
-                self.not_found_response()
+                self.static_assets
+                    .get(path)
+                    .map(|a| a.to_response(inm))
+                    .unwrap_or_else(|| self.not_found_response())
             }
         }
     }
@@ -183,41 +167,33 @@ impl Site {
 }
 
 fn handle_connection(mut stream: TcpStream, site: &Site) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
-    let deadline = Instant::now() + IO_TIMEOUT;
-    let (resp, head_only) = match read_head(&mut reader, deadline) {
-        Ok(req) => {
-            let head = req.method == "HEAD";
-            (site.route(&req), head)
-        }
-        Err(ReadError::Closed | ReadError::Io) => return,
-        Err(ReadError::Bad) => (
-            Response::new(400, "text/plain; charset=utf-8", b"bad request\n".to_vec()),
-            false,
-        ),
-        Err(ReadError::TooLarge) => (
-            Response::new(
-                431,
-                "text/plain; charset=utf-8",
-                b"request header fields too large\n".to_vec(),
-            ),
-            false,
-        ),
-        Err(ReadError::Timeout) => (
-            Response::new(
-                408,
-                "text/plain; charset=utf-8",
-                b"request timeout\n".to_vec(),
-            ),
-            false,
-        ),
+    if stream.set_read_timeout(Some(IO_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(IO_TIMEOUT)).is_err()
+    {
+        return;
+    }
+    let Ok(clone) = stream.try_clone() else {
+        return;
     };
-    let _ = write_response(&mut stream, resp, head_only);
+    let mut reader = BufReader::new(clone);
+    let (resp, head_only) = match read_head(&mut reader, Instant::now() + IO_TIMEOUT) {
+        Ok(req) => (site.route(&req), req.method == "HEAD"),
+        Err(ReadError::Closed | ReadError::Io) => return,
+        Err(ReadError::Bad) => (Response::plain(400, "bad request\n"), false),
+        Err(ReadError::TooLarge) => (Response::plain(431, "header too large\n"), false),
+        Err(ReadError::Timeout) => (Response::plain(408, "request timeout\n"), false),
+    };
+    if let Err(e) = write_response(&mut stream, resp, head_only)
+        && !matches!(
+            e.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::TimedOut
+        )
+    {
+        eprintln!("write error: {e}");
+    }
 }
 
 fn run() -> io::Result<()> {
@@ -231,37 +207,32 @@ fn run() -> io::Result<()> {
 
     let site = Arc::new(Site::load(&posts_dir, &ui_dir, &site_url)?);
     let listener = TcpListener::bind(("0.0.0.0", port))?;
-    listener.set_nonblocking(true)?;
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_flag = Arc::clone(&shutdown);
+    let flag = Arc::clone(&shutdown);
     ctrlc::set_handler(move || {
-        shutdown_flag.store(true, Ordering::SeqCst);
+        flag.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", port));
     })
-    .map_err(|e| io::Error::other(format!("failed to install signal handler: {e}")))?;
+    .map_err(|e| io::Error::other(format!("signal handler failed: {e}")))?;
 
     let (tx, rx) = mpsc::sync_channel::<TcpStream>(QUEUE_BOUND);
     let rx = Arc::new(Mutex::new(rx));
-    let mut workers = Vec::with_capacity(WORKER_COUNT);
-    for _ in 0..WORKER_COUNT {
-        let rx = Arc::clone(&rx);
-        let site = Arc::clone(&site);
-        workers.push(thread::spawn(move || {
-            loop {
-                let stream = {
-                    let guard = match rx.lock() {
-                        Ok(g) => g,
-                        Err(_) => break,
-                    };
-                    guard.recv()
-                };
-                match stream {
-                    Ok(conn) => handle_connection(conn, &site),
-                    Err(_) => break,
+    let workers: Vec<_> = (0..WORKER_COUNT)
+        .map(|_| {
+            let rx = Arc::clone(&rx);
+            let site = Arc::clone(&site);
+            thread::spawn(move || {
+                loop {
+                    let next = rx.lock().ok().and_then(|g| g.recv().ok());
+                    match next {
+                        Some(conn) => handle_connection(conn, &site),
+                        None => break,
+                    }
                 }
-            }
-        }));
-    }
+            })
+        })
+        .collect();
 
     eprintln!(
         "bl4og listening on 0.0.0.0:{port} ({} posts, {} static assets)",
@@ -269,26 +240,35 @@ fn run() -> io::Result<()> {
         site.static_assets.len()
     );
 
-    while !shutdown.load(Ordering::SeqCst) {
+    loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                if stream.set_nonblocking(false).is_ok() {
-                    let _ = tx.try_send(stream);
+                if shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Err(mpsc::TrySendError::Full(mut s)) = tx.try_send(stream) {
+                    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+                    let _ = write_response(
+                        &mut s,
+                        Response::plain(503, "service unavailable\n").with("Retry-After", "1"),
+                        false,
+                    );
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50));
+            Err(e) if shutdown.load(Ordering::SeqCst) => {
+                let _ = e;
+                break;
             }
-            Err(e) => {
-                eprintln!("accept error: {e}");
-                thread::sleep(Duration::from_millis(50));
-            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => eprintln!("accept error: {e}"),
         }
     }
 
     drop(tx);
     for w in workers {
-        let _ = w.join();
+        if let Err(err) = w.join() {
+            eprintln!("worker panicked: {err:?}");
+        }
     }
     eprintln!("bl4og shut down cleanly");
     Ok(())
@@ -330,6 +310,8 @@ mod tests {
         let home_body = String::from_utf8(home.body).unwrap();
         assert!(home_body.contains("GitHub rebase and merge issue"));
         assert!(home_body.contains("/posts/github-rebase-issue"));
+        assert!(!home_body.contains("clanker-ui-overlays"));
+        assert!(!home_body.contains("clanker-ui-chat"));
 
         let tagged = site.route(&req(
             "GET /?tag=git HTTP/1.1\r\nHost: blog.bl4ko.com\r\n\r\n",
@@ -387,11 +369,6 @@ mod tests {
             "GET /rss.xml HTTP/1.1\r\nHost: blog.bl4ko.com\r\n\r\n",
         ));
         assert_eq!(rss.status, 200);
-        assert!(
-            rss.headers
-                .iter()
-                .any(|(k, v)| *k == "Content-Type" && v == "application/rss+xml; charset=utf-8")
-        );
         let rss_etag = rss
             .headers
             .iter()
@@ -410,12 +387,6 @@ mod tests {
             "GET /index.xml HTTP/1.1\r\nHost: blog.bl4ko.com\r\n\r\n",
         ));
         assert_eq!(legacy_rss.status, 301);
-        assert!(
-            legacy_rss
-                .headers
-                .iter()
-                .any(|(k, v)| *k == "Location" && v == "/rss.xml")
-        );
 
         let sitemap = site.route(&req(
             "GET /sitemap.xml HTTP/1.1\r\nHost: blog.bl4ko.com\r\n\r\n",

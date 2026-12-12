@@ -1,131 +1,99 @@
-import { toast } from "/vendor/clanker-ui/clanker-ui-overlays.min.js"
-
 function initPostFilters() {
-  const searchInput = document.querySelector("#post-search")
-  const tagButtons = Array.from(document.querySelectorAll("[data-tag-filter]"))
+  const search = document.querySelector("#post-search")
+  const tags = Array.from(document.querySelectorAll("[data-tag-filter]"))
   const cards = Array.from(document.querySelectorAll("[data-post-card]"))
-  const emptyState = document.querySelector("#posts-empty")
-  const countEl = document.querySelector("#posts-count")
-  const clearBtn = document.querySelector("#clear-filters")
+  const empty = document.querySelector("#posts-empty")
+  const count = document.querySelector("#posts-count")
+  const clear = document.querySelector("#clear-filters")
+  if (!cards.length && !search) return
 
-  if (!cards.length && !searchInput) return
-
-  let activeTag =
-    tagButtons.find((btn) => btn.getAttribute("aria-pressed") === "true")?.dataset.tagFilter || ""
+  let active = tags.find((b) => b.getAttribute("aria-pressed") === "true")?.dataset.tagFilter || ""
 
   function apply() {
-    const query = (searchInput?.value || "").trim().toLowerCase()
+    const q = (search?.value || "").trim().toLowerCase()
     let visible = 0
-
     for (const card of cards) {
-      const tags = (card.dataset.tags || "").split(",").filter(Boolean)
-      const haystack = card.dataset.search || ""
-      const tagOk = !activeTag || tags.includes(activeTag)
-      const queryOk = !query || haystack.includes(query)
-      const show = tagOk && queryOk
+      const cardTags = (card.dataset.tags || "").split(",").filter(Boolean)
+      const show = (!active || cardTags.includes(active)) && (!q || (card.dataset.search || "").includes(q))
       card.hidden = !show
       if (show) visible += 1
     }
-
-    for (const btn of tagButtons) {
-      const selected = (btn.dataset.tagFilter || "") === activeTag
-      btn.setAttribute("aria-pressed", selected ? "true" : "false")
-      btn.dataset.variant = selected ? "default" : "outline"
+    for (const btn of tags) {
+      const on = (btn.dataset.tagFilter || "") === active
+      btn.setAttribute("aria-pressed", on ? "true" : "false")
+      btn.dataset.variant = on ? "default" : "outline"
     }
-
-    if (emptyState) emptyState.hidden = visible > 0
-    if (countEl) {
+    if (empty) empty.hidden = visible > 0
+    if (count) {
       const noun = visible === 1 ? "post" : "posts"
-      countEl.textContent = activeTag || query
-        ? `${visible} matching ${noun}`
-        : `${visible} ${noun}`
+      count.textContent = active || q ? `${visible} matching ${noun}` : `${visible} ${noun}`
     }
   }
 
-  for (const btn of tagButtons) {
-    btn.addEventListener("click", (event) => {
-      event.preventDefault()
-      activeTag = btn.dataset.tagFilter || ""
+  for (const btn of tags) {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault()
+      active = btn.dataset.tagFilter || ""
       const url = new URL(window.location.href)
-      if (activeTag) {
-        url.searchParams.set("tag", activeTag)
-      } else {
-        url.searchParams.delete("tag")
-      }
+      if (active) url.searchParams.set("tag", active)
+      else url.searchParams.delete("tag")
       window.history.replaceState(null, "", url.pathname + url.search)
       apply()
     })
   }
-
-  if (searchInput) {
-    searchInput.addEventListener("input", apply)
-  }
-
-  if (clearBtn) {
-    clearBtn.addEventListener("click", () => {
-      activeTag = ""
-      if (searchInput) searchInput.value = ""
-      window.history.replaceState(null, "", "/")
-      apply()
-    })
-  }
+  search?.addEventListener("input", apply)
+  clear?.addEventListener("click", () => {
+    active = ""
+    if (search) search.value = ""
+    window.history.replaceState(null, "", "/")
+    apply()
+  })
 }
 
 function initCopyLink() {
   const btn = document.querySelector("#copy-link")
-  if (!btn) return
-
+  const label = btn?.querySelector(".copy-link-label")
+  if (!btn || !label) return
+  let timer = 0
   btn.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(window.location.href)
-      toast.success("Link copied", { description: "Post URL copied to clipboard." })
+      label.textContent = "Copied"
     } catch {
-      toast.error("Copy failed", { description: "Copy the URL from the address bar." })
+      label.textContent = "Copy failed"
     }
+    clearTimeout(timer)
+    timer = window.setTimeout(() => {
+      label.textContent = "Copy link"
+    }, 1500)
   })
 }
 
 function initToc() {
-  const tocLinks = Array.from(document.querySelectorAll(".toc-link"))
-  if (!tocLinks.length) return
-
-  const mobileToc = document.querySelector(".toc-mobile")
-  if (mobileToc) {
-    for (const link of mobileToc.querySelectorAll(".toc-link")) {
+  const links = Array.from(document.querySelectorAll(".toc-link"))
+  if (!links.length) return
+  const mobile = document.querySelector(".toc-mobile")
+  if (mobile) {
+    for (const link of mobile.querySelectorAll(".toc-link")) {
       link.addEventListener("click", () => {
-        mobileToc.open = false
+        mobile.open = false
       })
     }
   }
-
   const headings = Array.from(document.querySelectorAll(".prose h2[id], .prose h3[id]"))
   if (!headings.length || !("IntersectionObserver" in window)) return
-
-  function setActive(id) {
-    for (const link of tocLinks) {
-      if (link.getAttribute("href") === `#${id}`) {
-        link.setAttribute("aria-current", "location")
-      } else {
-        link.removeAttribute("aria-current")
-      }
-    }
-  }
-
   const observer = new IntersectionObserver(
     (entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          setActive(entry.target.id)
-          break
-        }
+      const hit = entries.find((e) => e.isIntersecting)
+      if (!hit) return
+      for (const link of links) {
+        if (link.getAttribute("href") === `#${hit.target.id}`) link.setAttribute("aria-current", "location")
+        else link.removeAttribute("aria-current")
       }
     },
     { rootMargin: "-80px 0px -70% 0px", threshold: 0 },
   )
-
-  for (const heading of headings) {
-    observer.observe(heading)
-  }
+  for (const h of headings) observer.observe(h)
 }
 
 initPostFilters()

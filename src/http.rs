@@ -33,7 +33,7 @@ impl From<io::Error> for ReadError {
 }
 
 pub fn read_head<R: BufRead>(r: &mut R, deadline: Instant) -> Result<Request, ReadError> {
-    let mut head: Vec<u8> = Vec::with_capacity(1024);
+    let mut head = Vec::with_capacity(1024);
     loop {
         if Instant::now() > deadline {
             return Err(ReadError::Timeout);
@@ -116,11 +116,8 @@ pub fn percent_decode(input: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = hex_val(bytes[i + 1])?;
-            let lo = hex_val(bytes[i + 2])?;
+            let hi = hex_val(*bytes.get(i + 1)?)?;
+            let lo = hex_val(*bytes.get(i + 2)?)?;
             out.push((hi << 4) | lo);
             i += 3;
         } else {
@@ -145,13 +142,9 @@ pub fn has_traversal(raw_path: &str) -> bool {
         return true;
     }
     let lower = raw_path.to_ascii_lowercase();
-    if lower.contains("..")
-        || lower.contains('\\')
-        || lower.contains('\0')
-        || lower.contains("%2e")
-        || lower.contains("%2f")
-        || lower.contains("%5c")
-        || lower.contains("%00")
+    if ["..", "\\", "\0", "%2e", "%2f", "%5c", "%00"]
+        .iter()
+        .any(|pat| lower.contains(pat))
         || raw_path.bytes().any(|b| b < 0x20 || b == 0x7f)
     {
         return true;
@@ -159,18 +152,12 @@ pub fn has_traversal(raw_path: &str) -> bool {
     let Some(decoded) = percent_decode(raw_path) else {
         return true;
     };
-    if decoded.contains('\\')
-        || decoded.contains('\0')
+    decoded.contains(['\\', '\0'])
         || decoded.bytes().any(|b| b < 0x20 || b == 0x7f)
-    {
-        return true;
-    }
-    for segment in decoded.split('/').skip(1) {
-        if segment == "." || segment == ".." {
-            return true;
-        }
-    }
-    false
+        || decoded
+            .split('/')
+            .skip(1)
+            .any(|seg| seg == "." || seg == "..")
 }
 
 pub fn etag(bytes: &[u8]) -> String {
@@ -187,9 +174,9 @@ pub fn if_none_match_matches(header: Option<&str>, current_etag: &str) -> bool {
         return false;
     };
     let current = current_etag.strip_prefix("W/").unwrap_or(current_etag);
-    raw.split(',').any(|candidate| {
-        let trimmed = candidate.trim();
-        trimmed == "*" || trimmed.strip_prefix("W/").unwrap_or(trimmed) == current
+    raw.split(',').any(|c| {
+        let t = c.trim();
+        t == "*" || t.strip_prefix("W/").unwrap_or(t) == current
     })
 }
 
@@ -206,6 +193,14 @@ impl Response {
             headers: vec![("Content-Type", content_type.to_string())],
             body,
         }
+    }
+
+    pub fn plain(status: u16, body: &str) -> Self {
+        Self::new(
+            status,
+            "text/plain; charset=utf-8",
+            body.as_bytes().to_vec(),
+        )
     }
 
     pub fn empty(status: u16) -> Self {
@@ -239,22 +234,21 @@ pub fn reason(status: u16) -> &'static str {
         408 => "Request Timeout",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Status",
     }
 }
 
 pub fn write_response<W: Write>(w: &mut W, resp: Response, head_only: bool) -> io::Result<()> {
-    let mut head = format!("HTTP/1.1 {} {}\r\n", resp.status, reason(resp.status));
-    head.push_str(&format!("Content-Security-Policy: {CSP}\r\n"));
-    head.push_str(&format!("Referrer-Policy: {REFERRER_POLICY}\r\n"));
-    head.push_str("X-Content-Type-Options: nosniff\r\n");
-    head.push_str(&format!("Permissions-Policy: {PERMISSIONS_POLICY}\r\n"));
-
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Security-Policy: {CSP}\r\nReferrer-Policy: {REFERRER_POLICY}\r\nX-Content-Type-Options: nosniff\r\nPermissions-Policy: {PERMISSIONS_POLICY}\r\n",
+        resp.status,
+        reason(resp.status)
+    );
     for (k, v) in &resp.headers {
-        if v.contains(['\r', '\n']) {
-            continue;
+        if !v.contains(['\r', '\n']) {
+            head.push_str(&format!("{k}: {v}\r\n"));
         }
-        head.push_str(&format!("{k}: {v}\r\n"));
     }
     if resp.status != 304 {
         head.push_str(&format!("Content-Length: {}\r\n", resp.body.len()));
