@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+  <style>
+    .tile { fill: #0f1f26; }
+    .accent { stroke: #10b981; }
+    .bar { fill: #10b981; }
+    .line { fill: #e2e8f0; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #172b34; }
+      .accent { stroke: #34d399; }
+      .bar { fill: #34d399; }
+      .line { fill: #f8fafc; }
+    }
+  </style>
+  <rect class="tile" x="1" y="1" width="30" height="30" rx="7"/>
+  <path class="accent" d="M8 10.5l5.5 4.5-5.5 4.5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect class="bar" x="15.5" y="17.5" width="8.5" height="3" rx="1.5"/>
+  <rect class="line" x="8" y="23.5" width="16" height="2.4" rx="1.2"/>
+</svg>

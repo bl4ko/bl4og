@@ -1,0 +1,15 @@
+[package]
+name = "bl4og"
+version = "2.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ctrlc = { version = "3.5", features = ["termination"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
