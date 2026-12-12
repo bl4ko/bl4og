@@ -74,21 +74,20 @@ pub fn load_ui_assets(ui_dir: &Path) -> io::Result<HashMap<String, Asset>> {
 fn walk_ui(root: &Path, current: &Path, out: &mut HashMap<String, Asset>) -> io::Result<()> {
     for entry in fs::read_dir(current)? {
         let entry = entry?;
-        let file_type = entry.file_type()?;
+        let ft = entry.file_type()?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if name_str.starts_with('.') || file_type.is_symlink() {
+        if name_str.starts_with('.') || ft.is_symlink() {
             continue;
         }
         let path = entry.path();
-        if file_type.is_dir() {
+        if ft.is_dir() {
             walk_ui(root, &path, out)?;
-        } else if file_type.is_file() {
-            if matches!(name_str, "SHA256SUMS" | "LICENSE" | "THIRD_PARTY_NOTICES") {
-                continue;
-            }
+        } else if ft.is_file()
+            && !matches!(name_str, "SHA256SUMS" | "LICENSE" | "THIRD_PARTY_NOTICES")
+        {
             let rel = path
                 .strip_prefix(root)
                 .map_err(|e| io::Error::other(e.to_string()))?;
@@ -99,14 +98,12 @@ fn walk_ui(root: &Path, current: &Path, out: &mut HashMap<String, Asset>) -> io:
                     .collect::<Vec<_>>()
                     .join("/")
             );
-            let cache_control = if route.starts_with("/vendor/") {
+            let cache = if route.starts_with("/vendor/") {
                 CACHE_IMMUTABLE
             } else {
                 CACHE_STATIC
             };
-            let bytes = fs::read(&path)?;
-            let ctype = mime_type(&path);
-            out.insert(route, Asset::new(bytes, ctype, cache_control));
+            out.insert(route, Asset::new(fs::read(&path)?, mime_type(&path), cache));
         }
     }
     Ok(())
@@ -116,21 +113,23 @@ pub fn load_post_assets(post_dir: &Path, slug: &str) -> io::Result<HashMap<Strin
     let mut out = HashMap::new();
     for entry in fs::read_dir(post_dir)? {
         let entry = entry?;
-        let file_type = entry.file_type()?;
-        if !file_type.is_file() || file_type.is_symlink() {
-            continue;
-        }
+        let ft = entry.file_type()?;
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if name_str.starts_with('.') || name_str.ends_with(".md") {
+        if !ft.is_file()
+            || ft.is_symlink()
+            || name_str.starts_with('.')
+            || name_str.ends_with(".md")
+        {
             continue;
         }
         let path = entry.path();
-        let bytes = fs::read(&path)?;
-        let route = format!("/posts/{slug}/{name_str}");
-        out.insert(route, Asset::new(bytes, mime_type(&path), CACHE_STATIC));
+        out.insert(
+            format!("/posts/{slug}/{name_str}"),
+            Asset::new(fs::read(&path)?, mime_type(&path), CACHE_STATIC),
+        );
     }
     Ok(out)
 }

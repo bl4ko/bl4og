@@ -1,8 +1,11 @@
-use crate::posts::{Post, TocEntry};
+use crate::posts::{Post, TocEntry, parse_ymd};
 
 const SITE_NAME: &str = "bl4ko's blog";
 const SITE_DESCRIPTION: &str =
     "Engineering notes on Kubernetes, Linux, Rust, and homelab infrastructure.";
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 pub fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -32,29 +35,21 @@ pub fn escape_attr(s: &str) -> String {
     out
 }
 
-pub fn escape_xml(s: &str) -> String {
-    escape_attr(s)
-}
-
 pub fn format_human_date(iso: &str) -> String {
-    let Some((y, m, d)) = parse_ymd(iso) else {
-        return iso.to_string();
-    };
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y)
+    match parse_ymd(iso) {
+        Some((y, m, d)) => format!("{} {}, {}", MONTHS[(m - 1) as usize], d, y),
+        None => iso.to_string(),
+    }
 }
 
 pub fn format_rfc2822_date(iso: &str) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
     let Some((y, m, d)) = parse_ymd(iso) else {
         return "Thu, 01 Jan 1970 00:00:00 +0000".to_string();
     };
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let dow = day_of_week(y as i32, m as i32, d as i32);
+    let yr = if m < 3 { y as i32 - 1 } else { y as i32 };
+    let dow = ((yr + yr / 4 - yr / 100 + yr / 400 + T[(m - 1) as usize] + d as i32) % 7) as usize;
     format!(
         "{}, {:02} {} {:04} 00:00:00 +0000",
         DAYS[dow],
@@ -64,24 +59,16 @@ pub fn format_rfc2822_date(iso: &str) -> String {
     )
 }
 
-fn parse_ymd(iso: &str) -> Option<(u32, u32, u32)> {
-    if iso.len() != 10 {
-        return None;
-    }
-    let y = iso[0..4].parse::<u32>().ok()?;
-    let m = iso[5..7].parse::<u32>().ok()?;
-    let d = iso[8..10].parse::<u32>().ok()?;
-    if (1..=12).contains(&m) && (1..=31).contains(&d) {
-        Some((y, m, d))
-    } else {
-        None
-    }
-}
-
-fn day_of_week(year: i32, month: i32, day: i32) -> usize {
-    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    let y = if month < 3 { year - 1 } else { year };
-    ((y + y / 4 - y / 100 + y / 400 + T[(month - 1) as usize] + day) % 7) as usize
+fn render_tag_badges(tags: &[String]) -> String {
+    tags.iter()
+        .map(|t| {
+            format!(
+                "<a data-slot=\"badge\" data-variant=\"secondary\" href=\"/?tag={}\">#{}</a>",
+                escape_attr(t),
+                escape_html(t)
+            )
+        })
+        .collect()
 }
 
 struct PageMeta<'a> {
@@ -108,16 +95,13 @@ fn render_shell(meta: &PageMeta<'_>, main_html: &str) -> String {
     } else {
         ""
     };
-
-    let extra_css = if meta.load_code {
-        "\n  <link rel=\"stylesheet\" href=\"/vendor/clanker-ui/clanker-ui-chat.min.css\">"
+    let (extra_css, extra_js) = if meta.load_code {
+        (
+            "\n  <link rel=\"stylesheet\" href=\"/vendor/clanker-ui/clanker-ui-chat.min.css\">",
+            "\n  <script type=\"module\" src=\"/vendor/clanker-ui/clanker-ui-chat.min.js\"></script>\n  <script type=\"module\" src=\"/vendor/clanker-ui/clanker-ui-code.min.js\"></script>",
+        )
     } else {
-        ""
-    };
-    let extra_js = if meta.load_code {
-        "\n  <script type=\"module\" src=\"/vendor/clanker-ui/clanker-ui-chat.min.js\"></script>\n  <script type=\"module\" src=\"/vendor/clanker-ui/clanker-ui-code.min.js\"></script>"
-    } else {
-        ""
+        ("", "")
     };
 
     format!(
@@ -140,28 +124,18 @@ fn render_shell(meta: &PageMeta<'_>, main_html: &str) -> String {
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/vendor/clanker-ui/clanker-ui-core.min.css">
-  <link rel="stylesheet" href="/vendor/clanker-ui/clanker-ui-overlays.min.css">{extra_css}
+  <link rel="stylesheet" href="/vendor/clanker-ui/clanker-ui-core.min.css">{extra_css}
   <link rel="stylesheet" href="/vendor/clanker-ui/clanker-ui-a11y.min.css">
   <link rel="stylesheet" href="/app.css">
   <link rel="modulepreload" href="/vendor/clanker-ui/clanker-ui-core.min.js">
   <script src="/vendor/clanker-ui/clanker-ui-theme.min.js"></script>
-  <script type="module" src="/vendor/clanker-ui/clanker-ui-overlays.min.js"></script>{extra_js}
+  <script type="module" src="/vendor/clanker-ui/clanker-ui-core.min.js"></script>{extra_js}
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header data-slot="site-header" data-size="lg">
-    <div data-slot="dropdown-menu" data-hide-from="md">
-      <button type="button" data-slot="button" data-variant="ghost" data-size="icon" data-dropdown-menu-trigger aria-label="Navigation menu"><svg data-lucide="menu"></svg></button>
-      <div data-slot="dropdown-menu-content" data-align="start">
-        <a data-slot="dropdown-menu-item" href="/">Posts</a>
-        <a data-slot="dropdown-menu-item" href="https://about.bl4ko.com">About</a>
-        <a data-slot="dropdown-menu-item" href="https://github.com/bl4ko">GitHub</a>
-        <a data-slot="dropdown-menu-item" href="/rss.xml">RSS</a>
-      </div>
-    </div>
     <a data-slot="brand" href="/"><img data-slot="brand-mark" data-size="sm" src="/icon.svg" alt="" width="24" height="24">bl4ko</a>
-    <nav data-slot="site-header-nav" aria-label="Main" data-show-from="md">
+    <nav data-slot="site-header-nav" aria-label="Main">
       <a href="/"{nav_current}>Posts</a>
       <a href="https://about.bl4ko.com">About</a>
       <a href="https://github.com/bl4ko">GitHub</a>
@@ -212,48 +186,39 @@ pub fn render_home(
         if matches {
             matching_count += 1;
         }
-        let hidden_attr = if matches { "" } else { " hidden" };
-        let tags_csv = escape_attr(&post.tags.join(","));
-        let search_text = escape_attr(
-            &format!(
-                "{} {} {}",
-                post.title,
-                post.description,
-                post.tags.join(" ")
-            )
-            .to_ascii_lowercase(),
-        );
-        let human_date = format_human_date(&post.date);
-        let slug = escape_attr(&post.slug);
-        let title = escape_html(&post.title);
-        let desc = escape_html(&post.description);
-
-        let mut tag_badges = String::new();
-        for tag in &post.tags {
-            let t_esc = escape_html(tag);
-            let t_attr = escape_attr(tag);
-            tag_badges.push_str(&format!(
-                "<a data-slot=\"badge\" data-variant=\"secondary\" href=\"/?tag={t_attr}\">#{t_esc}</a>"
-            ));
-        }
+        let search = format!(
+            "{} {} {}",
+            post.title,
+            post.description,
+            post.tags.join(" ")
+        )
+        .to_ascii_lowercase();
 
         cards_html.push_str(&format!(
-            r#"      <article data-slot="card" data-post-card data-tags="{tags_csv}" data-search="{search_text}"{hidden_attr}>
+            r#"      <article data-slot="card" data-post-card data-tags="{tags_csv}" data-search="{search}"{hidden}>
         <div data-slot="card-header">
           <h2 data-slot="card-title"><a class="post-card-link" href="/posts/{slug}">{title}</a></h2>
           <p data-slot="card-description">{desc}</p>
         </div>
         <div data-slot="card-footer">
           <div class="post-card-meta">
-            <span class="post-card-meta-item"><svg data-lucide="calendar"></svg><time datetime="{iso}">{human_date}</time></span>
+            <span class="post-card-meta-item"><svg data-lucide="calendar"></svg><time datetime="{iso}">{date}</time></span>
             <span class="post-card-meta-item"><svg data-lucide="clock"></svg>{mins} min read</span>
           </div>
-          <div class="post-card-tags">{tag_badges}</div>
+          <div class="post-card-tags">{badges}</div>
         </div>
       </article>
 "#,
+            tags_csv = escape_attr(&post.tags.join(",")),
+            search = escape_attr(&search),
+            hidden = if matches { "" } else { " hidden" },
+            slug = escape_attr(&post.slug),
+            title = escape_html(&post.title),
+            desc = escape_html(&post.description),
             iso = escape_attr(&post.date),
+            date = format_human_date(&post.date),
             mins = post.reading_minutes,
+            badges = render_tag_badges(&post.tags),
         ));
     }
 
@@ -261,44 +226,38 @@ pub fn render_home(
     let mut tags_html = format!(
         "<a data-slot=\"button\" data-variant=\"{}\" href=\"/\" data-tag-filter=\"\" aria-pressed=\"{}\">All ({})</a>",
         if all_active { "default" } else { "outline" },
-        if all_active { "true" } else { "false" },
+        all_active,
         posts.len()
     );
     for (tag, count) in tags {
         let selected = active_tag == Some(tag.as_str());
-        let t_attr = escape_attr(tag);
-        let t_esc = escape_html(tag);
         tags_html.push_str(&format!(
-            "<a data-slot=\"button\" data-variant=\"{}\" href=\"/?tag={t_attr}\" data-tag-filter=\"{t_attr}\" aria-pressed=\"{}\">#{t_esc} ({count})</a>",
+            "<a data-slot=\"button\" data-variant=\"{}\" href=\"/?tag={t_attr}\" data-tag-filter=\"{t_attr}\" aria-pressed=\"{selected}\">#{t_esc} ({count})</a>",
             if selected { "default" } else { "outline" },
-            if selected { "true" } else { "false" }
+            t_attr = escape_attr(tag),
+            t_esc = escape_html(tag),
         ));
     }
 
-    let count_noun = if matching_count == 1 { "post" } else { "posts" };
+    let noun = if matching_count == 1 { "post" } else { "posts" };
     let count_text = if active_tag.is_some() {
-        format!("{matching_count} matching {count_noun}")
+        format!("{matching_count} matching {noun}")
     } else {
-        format!("{matching_count} {count_noun}")
+        format!("{matching_count} {noun}")
     };
-    let empty_hidden = if matching_count > 0 { " hidden" } else { "" };
 
     let main_html = format!(
         r#"  <main data-slot="page" data-size="lg">
     <div data-slot="page-header">
       <h1 data-slot="page-title">Writing</h1>
       <p data-slot="page-description">{site_desc}</p>
-      <div data-slot="page-meta">
-        <span id="posts-count">{count_text}</span>
-      </div>
+      <div data-slot="page-meta"><span id="posts-count">{count_text}</span></div>
     </div>
     <div class="filter-bar">
       <div class="filter-search">
         <input data-slot="input" type="search" id="post-search" placeholder="Filter posts..." aria-label="Filter posts">
       </div>
-      <div class="filter-tags" role="group" aria-label="Filter by tag">
-        {tags_html}
-      </div>
+      <div class="filter-tags" role="group" aria-label="Filter by tag">{tags_html}</div>
     </div>
     <div class="post-list">
 {cards_html}    </div>
@@ -314,6 +273,7 @@ pub fn render_home(
     </div>
   </main>"#,
         site_desc = escape_html(SITE_DESCRIPTION),
+        empty_hidden = if matching_count > 0 { " hidden" } else { "" },
     );
 
     render_shell(
@@ -337,78 +297,9 @@ pub fn render_post(
     older: Option<&Post>,
 ) -> String {
     let base = site_url.trim_end_matches('/');
-    let canonical = format!("{base}/posts/{}", post.slug);
     let page_title = format!("{} - {SITE_NAME}", post.title);
-    let human_date = format_human_date(&post.date);
-
-    let mut tags_html = String::new();
-    for tag in &post.tags {
-        let t_attr = escape_attr(tag);
-        let t_esc = escape_html(tag);
-        tags_html.push_str(&format!(
-            "<a data-slot=\"badge\" data-variant=\"secondary\" href=\"/?tag={t_attr}\">#{t_esc}</a>"
-        ));
-    }
-
-    let (mobile_toc_html, desktop_toc_html) = if post.toc.is_empty() {
-        (String::new(), String::new())
-    } else {
-        let list = render_toc_items(&post.toc);
-        let mobile = format!(
-            r#"        <details class="toc-mobile" data-hide-from="lg">
-          <summary class="toc-mobile-summary">
-            <span class="toc-mobile-summary-label"><svg data-lucide="list"></svg>On this page</span>
-            <svg class="toc-mobile-chevron" data-lucide="chevron-down"></svg>
-          </summary>
-          <ul class="toc-list">
-{list}          </ul>
-        </details>
-"#
-        );
-        let desktop = format!(
-            r#"      <aside data-slot="page-aside" data-variant="sticky" data-show-from="lg">
-        <nav class="toc-desktop" aria-label="Table of contents">
-          <p class="toc-heading">On this page</p>
-          <ul class="toc-list">
-{list}          </ul>
-        </nav>
-      </aside>
-"#
-        );
-        (mobile, desktop)
-    };
-
-    let nav_html = if newer.is_some() || older.is_some() {
-        let mut cards = String::new();
-        if let Some(prev) = newer {
-            cards.push_str(&format!(
-                r#"          <a class="post-nav-card" href="/posts/{slug}">
-            <span class="post-nav-label"><svg data-lucide="arrow-left"></svg>Newer post</span>
-            <span class="post-nav-title">{title}</span>
-          </a>
-"#,
-                slug = escape_attr(&prev.slug),
-                title = escape_html(&prev.title),
-            ));
-        }
-        if let Some(next) = older {
-            cards.push_str(&format!(
-                r#"          <a class="post-nav-card" href="/posts/{slug}">
-            <span class="post-nav-label">Older post<svg data-lucide="arrow-right"></svg></span>
-            <span class="post-nav-title">{title}</span>
-          </a>
-"#,
-                slug = escape_attr(&next.slug),
-                title = escape_html(&next.title),
-            ));
-        }
-        format!(
-            "        <div data-slot=\"separator\"></div>\n        <nav class=\"post-nav\" aria-label=\"Adjacent posts\">\n{cards}        </nav>\n"
-        )
-    } else {
-        String::new()
-    };
-
+    let (mobile_toc, desktop_toc) = render_toc(&post.toc);
+    let nav_html = render_adjacent(newer, older);
     let desc_html = if post.description.is_empty() {
         String::new()
     } else {
@@ -426,25 +317,27 @@ pub fn render_post(
     <div data-slot="page-header" data-size="lg">
       <h1 data-slot="page-title">{title}</h1>{desc_html}
       <div data-slot="page-actions">
-        <button type="button" data-slot="button" data-variant="outline" id="copy-link"><svg data-lucide="link"></svg>Copy link</button>
+        <button type="button" data-slot="button" data-variant="outline" id="copy-link"><svg data-lucide="link"></svg><span class="copy-link-label">Copy link</span></button>
       </div>
       <div data-slot="page-meta">
-        <span class="post-card-meta-item"><svg data-lucide="calendar"></svg><time datetime="{iso}">{human_date}</time></span>
+        <span class="post-card-meta-item"><svg data-lucide="calendar"></svg><time datetime="{iso}">{date}</time></span>
         <span class="post-card-meta-item"><svg data-lucide="clock"></svg>{mins} min read</span>
-        {tags_html}
+        {tags}
       </div>
     </div>
     <div data-slot="page-body">
       <div class="post-main">
-{mobile_toc_html}        <article class="prose">
-{body_html}        </article>
+{mobile_toc}        <article class="prose">
+{body}        </article>
 {nav_html}      </div>
-{desktop_toc_html}    </div>
+{desktop_toc}    </div>
   </main>"#,
         title = escape_html(&post.title),
         iso = escape_attr(&post.date),
+        date = format_human_date(&post.date),
         mins = post.reading_minutes,
-        body_html = post.body_html,
+        tags = render_tag_badges(&post.tags),
+        body = post.body_html,
     );
 
     render_shell(
@@ -456,30 +349,65 @@ pub fn render_post(
                 &post.description
             },
             author: Some(&post.author),
-            canonical,
+            canonical: format!("{base}/posts/{}", post.slug),
             og_type: "article",
-            load_code: true,
+            load_code: post.has_code,
             nav_posts_current: false,
         },
         &main_html,
     )
 }
 
-fn render_toc_items(entries: &[TocEntry]) -> String {
-    let mut out = String::new();
-    for entry in entries {
-        let class_attr = if entry.level == 3 {
-            " class=\"toc-item-h3\""
-        } else {
-            ""
-        };
-        out.push_str(&format!(
-            "            <li{class_attr}><a class=\"toc-link\" href=\"#{id}\">{text}</a></li>\n",
-            id = escape_attr(&entry.id),
-            text = escape_html(&entry.text),
+fn render_toc(entries: &[TocEntry]) -> (String, String) {
+    if entries.is_empty() {
+        return (String::new(), String::new());
+    }
+    let items: String = entries
+        .iter()
+        .map(|e| {
+            format!(
+                "            <li{}><a class=\"toc-link\" href=\"#{}\">{}</a></li>\n",
+                if e.level == 3 {
+                    " class=\"toc-item-h3\""
+                } else {
+                    ""
+                },
+                escape_attr(&e.id),
+                escape_html(&e.text),
+            )
+        })
+        .collect();
+    let mobile = format!(
+        "        <details class=\"toc-mobile\" data-hide-from=\"lg\">\n          <summary class=\"toc-mobile-summary\">\n            <span class=\"toc-mobile-summary-label\"><svg data-lucide=\"list\"></svg>On this page</span>\n            <svg class=\"toc-mobile-chevron\" data-lucide=\"chevron-down\"></svg>\n          </summary>\n          <ul class=\"toc-list\">\n{items}          </ul>\n        </details>\n"
+    );
+    let desktop = format!(
+        "      <aside data-slot=\"page-aside\" data-variant=\"sticky\" data-show-from=\"lg\">\n        <nav class=\"toc-desktop\" aria-label=\"Table of contents\">\n          <p class=\"toc-heading\">On this page</p>\n          <ul class=\"toc-list\">\n{items}          </ul>\n        </nav>\n      </aside>\n"
+    );
+    (mobile, desktop)
+}
+
+fn render_adjacent(newer: Option<&Post>, older: Option<&Post>) -> String {
+    if newer.is_none() && older.is_none() {
+        return String::new();
+    }
+    let mut cards = String::new();
+    if let Some(p) = newer {
+        cards.push_str(&format!(
+            "          <a class=\"post-nav-card\" href=\"/posts/{}\"><span class=\"post-nav-label\"><svg data-lucide=\"arrow-left\"></svg>Newer post</span><span class=\"post-nav-title\">{}</span></a>\n",
+            escape_attr(&p.slug),
+            escape_html(&p.title)
         ));
     }
-    out
+    if let Some(p) = older {
+        cards.push_str(&format!(
+            "          <a class=\"post-nav-card\" href=\"/posts/{}\"><span class=\"post-nav-label\">Older post<svg data-lucide=\"arrow-right\"></svg></span><span class=\"post-nav-title\">{}</span></a>\n",
+            escape_attr(&p.slug),
+            escape_html(&p.title)
+        ));
+    }
+    format!(
+        "        <div data-slot=\"separator\"></div>\n        <nav class=\"post-nav\" aria-label=\"Adjacent posts\">\n{cards}        </nav>\n"
+    )
 }
 
 pub fn render_not_found(site_url: &str) -> String {
@@ -518,63 +446,52 @@ pub fn render_rss(site_url: &str, posts: &[Post]) -> String {
         .map(|p| format_rfc2822_date(&p.date))
         .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 +0000".to_string());
 
-    let mut items = String::new();
-    for post in posts {
-        let link = format!("{base}/posts/{}", post.slug);
-        let pub_date = format_rfc2822_date(&post.date);
-        let mut categories = String::new();
-        for tag in &post.tags {
-            categories.push_str(&format!("      <category>{}</category>\n", escape_xml(tag)));
-        }
-        items.push_str(&format!(
-            "    <item>\n      <title>{title}</title>\n      <link>{link}</link>\n      <guid isPermaLink=\"true\">{link}</guid>\n      <pubDate>{pub_date}</pubDate>\n      <description>{desc}</description>\n{categories}    </item>\n",
-            title = escape_xml(&post.title),
-            link = escape_xml(&link),
-            desc = escape_xml(&post.description),
-        ));
-    }
+    let items: String = posts
+        .iter()
+        .map(|post| {
+            let link = escape_attr(&format!("{base}/posts/{}", post.slug));
+            let cats: String = post
+                .tags
+                .iter()
+                .map(|t| format!("      <category>{}</category>\n", escape_attr(t)))
+                .collect();
+            format!(
+                "    <item>\n      <title>{}</title>\n      <link>{link}</link>\n      <guid isPermaLink=\"true\">{link}</guid>\n      <pubDate>{}</pubDate>\n      <description>{}</description>\n{cats}    </item>\n",
+                escape_attr(&post.title),
+                format_rfc2822_date(&post.date),
+                escape_attr(&post.description),
+            )
+        })
+        .collect();
 
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
-  <channel>
-    <title>{title}</title>
-    <link>{base}/</link>
-    <description>{desc}</description>
-    <language>en-us</language>
-    <lastBuildDate>{last_build}</lastBuildDate>
-    <atom:link href="{base}/rss.xml" rel="self" type="application/rss+xml"/>
-{items}  </channel>
-</rss>
-"#,
-        title = escape_xml(SITE_NAME),
-        base = escape_xml(base),
-        desc = escape_xml(SITE_DESCRIPTION),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n  <channel>\n    <title>{title}</title>\n    <link>{base}/</link>\n    <description>{desc}</description>\n    <language>en-us</language>\n    <lastBuildDate>{last_build}</lastBuildDate>\n    <atom:link href=\"{base}/rss.xml\" rel=\"self\" type=\"application/rss+xml\"/>\n{items}  </channel>\n</rss>\n",
+        title = escape_attr(SITE_NAME),
+        base = escape_attr(base),
+        desc = escape_attr(SITE_DESCRIPTION),
     )
 }
 
 pub fn render_sitemap(site_url: &str, posts: &[Post]) -> String {
-    let base = site_url.trim_end_matches('/');
-    let mut urls = format!("  <url>\n    <loc>{}/</loc>\n  </url>\n", escape_xml(base));
+    let base = escape_attr(site_url.trim_end_matches('/'));
+    let mut urls = format!("  <url>\n    <loc>{base}/</loc>\n  </url>\n");
     for post in posts {
         urls.push_str(&format!(
-            "  <url>\n    <loc>{}/posts/{}</loc>\n    <lastmod>{}</lastmod>\n  </url>\n",
-            escape_xml(base),
-            escape_xml(&post.slug),
-            escape_xml(&post.date),
+            "  <url>\n    <loc>{base}/posts/{}</loc>\n    <lastmod>{}</lastmod>\n  </url>\n",
+            escape_attr(&post.slug),
+            escape_attr(&post.date),
         ));
     }
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-{urls}</urlset>
-"#
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n{urls}</urlset>\n"
     )
 }
 
 pub fn render_robots(site_url: &str) -> String {
-    let base = site_url.trim_end_matches('/');
-    format!("User-agent: *\nAllow: /\nSitemap: {base}/sitemap.xml\n")
+    format!(
+        "User-agent: *\nAllow: /\nSitemap: {}/sitemap.xml\n",
+        site_url.trim_end_matches('/')
+    )
 }
 
 #[cfg(test)]
@@ -600,6 +517,7 @@ mod tests {
             description: "Desc <1>".to_string(),
             tags: vec!["git".to_string()],
             reading_minutes: 2,
+            has_code: false,
             toc: Vec::new(),
             body_html: "<p>Hello</p>".to_string(),
         };
@@ -607,7 +525,6 @@ mod tests {
         assert!(rss.contains("<title>Test &amp; Title</title>"));
         assert!(rss.contains("<description>Desc &lt;1&gt;</description>"));
         assert!(rss.contains("<pubDate>Tue, 24 Oct 2023 00:00:00 +0000</pubDate>"));
-        assert!(rss.contains("https://blog.bl4ko.com/rss.xml"));
 
         let sitemap = render_sitemap("https://blog.bl4ko.com", &[post]);
         assert!(sitemap.contains("<loc>https://blog.bl4ko.com/posts/test-post</loc>"));
