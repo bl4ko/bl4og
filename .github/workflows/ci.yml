@@ -34,7 +34,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: bl4ko/shared-actions/.github/workflows/build_image.yml@c224f6a5eb82945d84b02c9d6b90bafc329ec843 # main
+    uses: bl4ko/shared-actions/.github/workflows/build_image.yml@f9d5cc1ef824c7086aad3185b5ddcf102c226818 # main
     with:
       runs-on: ubuntu-latest
       platform: linux/amd64,linux/arm64
