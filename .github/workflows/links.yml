@@ -13,7 +13,10 @@ concurrency:
 
 jobs:
   linkChecker:
-    uses: bl4ko/shared-actions/.github/workflows/links.yml@6f5be1a8fa457f80b9997748991502017b854c94 # main
+    uses: bl4ko/shared-actions/.github/workflows/links.yml@5686806a019ec8267db6b390edb46c0992f2f29f # main
+    with:
+      environment: main
+      environment: main
     secrets:
       APP_ID: ${{ secrets.APP_ID }}
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
